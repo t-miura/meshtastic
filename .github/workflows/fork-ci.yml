@@ -1,0 +1,146 @@
+name: Fork CI (Docs Quality, Build & E2E)
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_quality:
+        description: "Run oxlint, format check, and MDX lint"
+        type: boolean
+        default: true
+      run_build:
+        description: "Run Docusaurus production build (required for E2E)"
+        type: boolean
+        default: true
+      run_e2e:
+        description: "Run Playwright Chromium E2E tests against the built site"
+        type: boolean
+        default: true
+      upload_build:
+        description: "Keep the static build/ artifact for 7 days (default: 1-day handoff only when E2E runs)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: Quality (oxlint & lint:mdx)
+    if: inputs.run_quality == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          submodules: true
+
+      - name: Run oxlint
+        uses: oxc-project/oxlint-action@v3.1.0
+        with:
+          config: .oxlintrc.json
+          deny-warnings: true
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: ".nvmrc"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check formatting
+        run: pnpm run format
+        continue-on-error: true
+
+      - name: Install ripgrep
+        run: sudo apt-get update && sudo apt-get install -y ripgrep
+
+      - name: Lint MDX files
+        run: pnpm run lint:mdx
+
+  build:
+    name: Build Docusaurus site
+    if: inputs.run_build == true || inputs.run_e2e == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          submodules: true
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: ".nvmrc"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build site
+        run: pnpm run build
+
+      - name: Upload build artifacts
+        if: inputs.run_e2e == true || inputs.upload_build == true
+        uses: actions/upload-artifact@v7
+        with:
+          name: build
+          path: build/
+          retention-days: ${{ inputs.upload_build && 7 || 1 }}
+
+  e2e:
+    name: Playwright E2E
+    needs: build
+    if: inputs.run_e2e == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          submodules: true
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: ".nvmrc"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: build
+          path: build/
+
+      - name: Run E2E tests
+        run: pnpm run test:e2e
+
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report
+          path: playwright-report/
+          retention-days: 7
